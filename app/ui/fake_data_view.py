@@ -1,6 +1,8 @@
+import csv
 import json
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
+from typing import Dict, List
 from app.modules.fake_data import create_and_save_fake_data, get_user_mock_data
 from app.ui.log_detail_modal import LogDetailModal
 
@@ -23,13 +25,14 @@ class FakeDataFrame(ttk.Frame):
     def __init__(self, parent, user_id: int):
         super().__init__(parent)
         self.user_id = user_id
-        self.field_vars: dict[str, tk.BooleanVar] = {}
-        self.active_generated_cols: list[str] = []
+        self.field_vars: Dict[str, tk.BooleanVar] = {}
+        self.active_generated_cols: List[str] = []
+        self.gen_cache: Dict[str, Dict] = {}
+        self.hist_cache: Dict[str, Dict] = {}
+        self.current_batch: List[Dict] = []
         self._build_ui()
 
     def _build_ui(self):
-        
-
         self.notebook = ttk.Notebook(self)
         self.notebook.pack(fill="both", expand=True)
 
@@ -84,6 +87,10 @@ class FakeDataFrame(ttk.Frame):
             action_row, text="Copy Selected Row (JSON)", command=self._copy_generated_json
         ).pack(side="right")
 
+        ttk.Button(
+            action_row, text="Export Batch...", command=self._export_generated_batch
+        ).pack(side="right", padx=(0, 8))
+
         self.batch_status_label = ttk.Label(
             self.gen_tab, text="Select fields above and click 'Generate & Save' (Double-click any row for details)."
         )
@@ -107,13 +114,17 @@ class FakeDataFrame(ttk.Frame):
         self.gen_tree.bind("<Double-1>", self._on_gen_row_click)
 
     def _on_gen_row_click(self, event):
+        if self.gen_tree.identify_region(event.x, event.y) != "cell":
+            return
         selected = self.gen_tree.selection()
         if not selected or not self.active_generated_cols:
             return
-        values = self.gen_tree.item(selected[0], "values")
+        record = self.gen_cache.get(selected[0])
+        if not record:
+            return
         details = {
-            FIELD_META[col][0]: val
-            for col, val in zip(self.active_generated_cols, values)
+            FIELD_META[col][0]: record.get(col, "")
+            for col in self.active_generated_cols
         }
         LogDetailModal(self, "Generated Record Details", details)
 
@@ -138,7 +149,9 @@ class FakeDataFrame(ttk.Frame):
             messagebox.showerror("Error", str(result))
             return
 
-        self.active_generated_cols = selected_fields
+        self.active_generated_cols = list(selected_fields)
+        self.current_batch = list(result)
+        self.gen_cache.clear()
         self.gen_tree.delete(*self.gen_tree.get_children())
         self.gen_tree["columns"] = selected_fields
 
@@ -148,7 +161,10 @@ class FakeDataFrame(ttk.Frame):
             self.gen_tree.column(col, width=width, minwidth=80)
 
         for record in result:
-            self.gen_tree.insert("", "end", values=[record[col] for col in selected_fields])
+            item_id = self.gen_tree.insert(
+                "", "end", values=[record[col] for col in selected_fields]
+            )
+            self.gen_cache[item_id] = dict(record)
 
         batch_id = result[0]["batch_id"]
         self.batch_status_label.config(
@@ -162,11 +178,27 @@ class FakeDataFrame(ttk.Frame):
             messagebox.showwarning("No Selection", "Select a generated row first.")
             return
 
-        values = self.gen_tree.item(selected[0], "values")
-        record_dict = dict(zip(self.active_generated_cols, values))
+        record = self.gen_cache.get(selected[0])
+        if not record:
+            messagebox.showwarning("No Selection", "Select a generated row first.")
+            return
+
+        record_dict = {col: record.get(col, "") for col in self.active_generated_cols}
         self.clipboard_clear()
         self.clipboard_append(json.dumps(record_dict, indent=2))
         messagebox.showinfo("Copied", "Selected generated row copied as JSON.")
+
+    def _export_generated_batch(self):
+        if not self.current_batch or not self.active_generated_cols:
+            messagebox.showwarning("Nothing to Export", "Generate a batch of records first.")
+            return
+
+        export_rows = [
+            {col: rec.get(col, "") for col in self.active_generated_cols}
+            for rec in self.current_batch
+        ]
+        default_name = f"mock_batch_{self.current_batch[0].get('batch_id', 'data')}.csv"
+        self._export_records(export_rows, self.active_generated_cols, default_name)
 
     # ==========================================
     # TAB 2: SAVED HISTORY (ALL STORED RECORDS)
@@ -182,6 +214,10 @@ class FakeDataFrame(ttk.Frame):
         ttk.Button(
             top_bar, text="Copy Selected Row (JSON)", command=self._copy_history_json
         ).pack(side="right")
+
+        ttk.Button(
+            top_bar, text="Export History...", command=self._export_history
+        ).pack(side="right", padx=(0, 8))
 
         ttk.Button(
             top_bar, text="Refresh", command=self._refresh_history_table
@@ -219,20 +255,29 @@ class FakeDataFrame(ttk.Frame):
         self._refresh_history_table()
 
     def _on_hist_row_click(self, event):
+        if self.hist_tree.identify_region(event.x, event.y) != "cell":
+            return
         selected = self.hist_tree.selection()
         if not selected:
             return
-        values = self.hist_tree.item(selected[0], "values")
-        labels = ["Batch ID", *(meta[0] for meta in FIELD_META.values()), "Created At"]
-        details = {label: val for label, val in zip(labels, values) if val != "—"}
+        record = self.hist_cache.get(selected[0])
+        if not record:
+            return
+        details = {"Batch ID": record.get("batch_id", "")}
+        for key, (label, _) in FIELD_META.items():
+            val = record.get(key, "")
+            if val:
+                details[label] = val
+        details["Created At"] = str(record.get("created_at", ""))
         LogDetailModal(self, "Stored Mock Record Details", details)
 
     def _refresh_history_table(self):
+        self.hist_cache.clear()
         for row in self.hist_tree.get_children():
             self.hist_tree.delete(row)
 
         for record in get_user_mock_data(self.user_id):
-            self.hist_tree.insert(
+            item_id = self.hist_tree.insert(
                 "",
                 "end",
                 values=(
@@ -250,6 +295,7 @@ class FakeDataFrame(ttk.Frame):
                     record["created_at"],
                 ),
             )
+            self.hist_cache[item_id] = dict(record)
 
     def _copy_history_json(self):
         selected = self.hist_tree.selection()
@@ -257,9 +303,55 @@ class FakeDataFrame(ttk.Frame):
             messagebox.showwarning("No Selection", "Select a row in History first.")
             return
 
-        values = self.hist_tree.item(selected[0], "values")
-        keys = ("batch_id", *FIELD_META.keys(), "created_at")
-        record_dict = {k: v for k, v in zip(keys, values) if v != "—"}
+        record = self.hist_cache.get(selected[0])
+        if not record:
+            messagebox.showwarning("No Selection", "Select a row in History first.")
+            return
+
+        record_dict = {"batch_id": record.get("batch_id", "")}
+        for key in FIELD_META:
+            val = record.get(key, "")
+            if val:
+                record_dict[key] = val
+        record_dict["created_at"] = record.get("created_at", "")
         self.clipboard_clear()
         self.clipboard_append(json.dumps(record_dict, indent=2))
         messagebox.showinfo("Copied", "History record copied as JSON.")
+
+    def _export_history(self):
+        records = list(self.hist_cache.values())
+        if not records:
+            messagebox.showwarning(
+                "Nothing to Export", "There are no saved history records to export."
+            )
+            return
+
+        columns = ["batch_id", *FIELD_META.keys(), "created_at"]
+        export_rows = [{col: rec.get(col, "") for col in columns} for rec in records]
+        self._export_records(export_rows, columns, "mock_data_history.csv")
+
+    def _export_records(self, rows: List[Dict], columns: List[str], default_name: str):
+        filepath = filedialog.asksaveasfilename(
+            parent=self,
+            title="Export Fake Data",
+            initialfile=default_name,
+            defaultextension=".csv",
+            filetypes=[("CSV files (*.csv)", "*.csv"), ("JSON files (*.json)", "*.json")],
+        )
+        if not filepath:
+            return
+
+        try:
+            if filepath.lower().endswith(".json"):
+                with open(filepath, "w", encoding="utf-8") as f:
+                    json.dump(rows, f, indent=2, ensure_ascii=False)
+            else:
+                with open(filepath, "w", newline="", encoding="utf-8") as f:
+                    writer = csv.DictWriter(f, fieldnames=columns, extrasaction="ignore")
+                    writer.writeheader()
+                    writer.writerows(rows)
+            messagebox.showinfo(
+                "Export Complete", f"Exported {len(rows)} record(s) to:\n{filepath}"
+            )
+        except OSError as e:
+            messagebox.showerror("Export Error", f"Could not write file:\n{e}")

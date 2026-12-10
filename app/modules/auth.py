@@ -1,8 +1,12 @@
 import hashlib
+import hmac
 import os
 import sqlite3
 from typing import Optional, Tuple
 from app.database.connection import get_connection
+
+PBKDF2_PREFIX = "pbkdf2_sha256$"
+PBKDF2_ITERATIONS = 200_000
 
 
 def generate_salt() -> str:
@@ -10,10 +14,21 @@ def generate_salt() -> str:
     return os.urandom(16).hex()
 
 
-def hash_password(password: str, salt: str) -> str:
-    """Combines password and salt using SHA-256."""
+def _legacy_sha256_hash(password: str, salt: str) -> str:
+    """Legacy SHA-256 hash helper for verifying older accounts."""
     salted_bytes = (password + salt).encode("utf-8")
     return hashlib.sha256(salted_bytes).hexdigest()
+
+
+def hash_password(password: str, salt: str) -> str:
+    """Hashes password and salt using PBKDF2-HMAC-SHA256."""
+    derived_hash = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt.encode("utf-8"),
+        PBKDF2_ITERATIONS,
+    ).hex()
+    return f"{PBKDF2_PREFIX}{derived_hash}"
 
 
 def register_user(username: str, password: str) -> Tuple[bool, str]:
@@ -64,15 +79,29 @@ def authenticate_user(username: str, password: str) -> Tuple[bool, Optional[int]
             )
             user = cursor.fetchone()
 
-        if not user:
-            return False, None, "Invalid username or password."
+            if not user:
+                return False, None, "Invalid username or password."
 
-        # Compute hash of entered password using the stored salt
-        computed_hash = hash_password(password, user["salt"])
+            stored_hash = user["password_hash"]
+            salt = user["salt"]
 
-        if computed_hash == user["password_hash"]:
-            return True, user["id"], "Login successful."
-        else:
+            if stored_hash.startswith(PBKDF2_PREFIX):
+                computed_hash = hash_password(password, salt)
+                if hmac.compare_digest(computed_hash, stored_hash):
+                    return True, user["id"], "Login successful."
+                return False, None, "Invalid username or password."
+
+            # Legacy SHA-256 account: verify and transparently upgrade to PBKDF2
+            legacy_hash = _legacy_sha256_hash(password, salt)
+            if hmac.compare_digest(legacy_hash, stored_hash):
+                upgraded_hash = hash_password(password, salt)
+                cursor.execute(
+                    "UPDATE users SET password_hash = ? WHERE id = ?",
+                    (upgraded_hash, user["id"]),
+                )
+                conn.commit()
+                return True, user["id"], "Login successful."
+
             return False, None, "Invalid username or password."
 
     except Exception as e:
