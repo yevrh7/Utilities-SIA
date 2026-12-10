@@ -28,11 +28,7 @@ class FakeDataFrame(ttk.Frame):
         self._build_ui()
 
     def _build_ui(self):
-        ttk.Label(
-            self,
-            text="3B.3 - Fake Data Generator",
-            style="Header.TLabel",
-        ).pack(anchor="w", pady=(0, 10))
+        
 
         self.notebook = ttk.Notebook(self)
         self.notebook.pack(fill="both", expand=True)
