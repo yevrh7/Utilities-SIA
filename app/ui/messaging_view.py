@@ -67,8 +67,13 @@ class MessagingFrame(ttk.Frame):
         )
         logs_frame.grid(row=0, column=1, sticky="nsew", padx=(10, 0))
 
+        tree_container = ttk.Frame(logs_frame)
+        tree_container.pack(fill="both", expand=True)
+        tree_container.rowconfigure(0, weight=1)
+        tree_container.columnconfigure(0, weight=1)
+
         columns = ("recipient", "subject", "status", "sent_at")
-        self.tree = ttk.Treeview(logs_frame, columns=columns, show="headings", height=12)
+        self.tree = ttk.Treeview(tree_container, columns=columns, show="headings", height=12)
         self.tree.heading("recipient", text="Recipient")
         self.tree.heading("subject", text="Subject / Type")
         self.tree.heading("status", text="Status")
@@ -78,7 +83,14 @@ class MessagingFrame(ttk.Frame):
         self.tree.column("subject", width=100)
         self.tree.column("status", width=85)
         self.tree.column("sent_at", width=110)
-        self.tree.pack(fill="both", expand=True)
+
+        v_scroll = ttk.Scrollbar(tree_container, orient="vertical", command=self.tree.yview)
+        h_scroll = ttk.Scrollbar(tree_container, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=v_scroll.set, xscrollcommand=h_scroll.set)
+
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        v_scroll.grid(row=0, column=1, sticky="ns")
+        h_scroll.grid(row=1, column=0, sticky="ew")
 
         self.tree.bind("<Double-1>", self._on_log_click)
 
@@ -87,6 +99,9 @@ class MessagingFrame(ttk.Frame):
         ).pack(fill="x", pady=(10, 0))
 
     def _on_log_click(self, event):
+        if self.tree.identify_region(event.x, event.y) != "cell":
+            return
+
         selected = self.tree.selection()
         if not selected:
             return
@@ -136,14 +151,23 @@ class MessagingFrame(ttk.Frame):
         ).start()
 
     def _send_worker(self, mode: str, recipient: str, subject: str, body: str):
-        if mode == "Email":
-            success, msg = send_email(self.user_id, recipient, subject, body)
-        else:
-            success, msg = send_sms(self.user_id, recipient, body)
+        try:
+            if mode == "Email":
+                success, msg = send_email(self.user_id, recipient, subject, body)
+            else:
+                success, msg = send_sms(self.user_id, recipient, body)
+        except Exception as e:
+            success, msg = False, f"Unexpected error: {e}"
 
-        self.after(0, lambda: self._on_send_complete(success, msg))
+        try:
+            self.after(0, lambda s=success, m=msg: self._on_send_complete(s, m))
+        except (tk.TclError, RuntimeError):
+            pass
 
     def _on_send_complete(self, success: bool, msg: str):
+        if not self.winfo_exists():
+            return
+
         self.send_btn.config(state="normal", text="Send Message")
         self._refresh_logs()
 

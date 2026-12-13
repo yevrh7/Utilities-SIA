@@ -1,5 +1,5 @@
 import uuid
-from typing import Tuple, List, Dict
+from typing import Tuple, List, Dict, Union
 from faker import Faker
 from app.database.connection import get_connection
 
@@ -29,7 +29,7 @@ def generate_mock_profile(selected_fields: List[str]) -> Dict[str, str]:
 
 def create_and_save_fake_data(
     user_id: int, selected_fields: List[str], count: int = 10
-) -> Tuple[bool, List[Dict] | str]:
+) -> Tuple[bool, Union[List[Dict], str]]:
     """Generates `count` records with only `selected_fields` populated, saves to SQLite, and returns the current batch."""
     if not selected_fields:
         return False, "Select at least one data field to generate."
@@ -85,7 +85,8 @@ def get_user_mock_data(user_id: int) -> List[Dict]:
         cursor.execute(
             """
             SELECT batch_id, full_name, email, phone_number, street_address,
-                   city, country, birthdate, job_title, company, national_id, created_at
+                   city, country, birthdate, job_title, company, national_id,
+                   datetime(created_at, 'localtime') AS created_at
             FROM mock_data_records
             WHERE user_id = ?
             ORDER BY id DESC

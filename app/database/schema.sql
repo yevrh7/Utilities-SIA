@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS email_logs (
     user_id INTEGER NOT NULL,
     recipient TEXT NOT NULL,
     subject TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL,
     sent_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
